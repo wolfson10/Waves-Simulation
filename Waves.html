@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TDR Physics Engine</title>
+    <style>
+        :root {
+            --primary-color: #64b5f6;      
+            --pause-color: #ffb74d;        
+            --resume-color: #81c784;       
+            --bg-color: #121212;
+            --panel-bg: #1e1e1e;
+            --text-color: #e0e0e0;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 10px;
+            overflow-x: hidden; 
+        }
+
+        h2 { 
+            margin: 10px 0 5px 0; 
+            color: var(--primary-color); 
+            font-size: 1.5rem;
+            text-align: center;
+        }
+        
+        .subtitle { 
+            color: #888; 
+            font-size: 0.9rem; 
+            margin-bottom: 15px; 
+            text-align: center;
+        }
+
+        .main-frame {
+            background-color: var(--panel-bg);
+            padding: 15px;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            width: 100%;
+            max-width: 800px;
+            box-sizing: border-box;
+            border: 1px solid #333;
+        }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 15px;
+            background: #2c2c2c;
+            padding: 15px;
+            border-radius: 8px;
+        }
+
+        button {
+            flex: 1 1 120px;
+            padding: 12px 10px;
+            font-size: 1rem;
+            font-weight: 700;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            color: #000;
+            transition: all 0.2s;
+            touch-action: manipulation;
+            text-transform: uppercase;
+        }
+        
+        button#btnToggle.state-run { background-color: var(--primary-color); }
+        button#btnToggle.state-pause { background-color: var(--pause-color); }
+        button#btnToggle.state-resume { background-color: var(--resume-color); }
+        
+        button#btnReset { background-color: #ef5350; color: white; } 
+
+        button:active { transform: scale(0.98); opacity: 0.9; }
+        button:disabled { background-color: #444 !important; color: #888 !important; transform: none; }
+
+        .slider-box {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            justify-content: center;
+            color: #ccc;
+            margin-top: 5px;
+        }
+
+        input[type=range] {
+            flex-grow: 1;
+            height: 25px;
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto 10px auto;
+            border-radius: 6px;
+            width: 100%; 
+            height: auto;
+        }
+
+        #circuitCanvas { background-color: #262626; border-bottom: 2px solid var(--primary-color); }
+        #graphCanvas { background-color: #000; border: 1px solid #444; }
+
+        .status-bar {
+            display: flex;
+            justify-content: space-between;
+            font-family: 'Consolas', monospace;
+            background: #2c2c2c;
+            padding: 10px 15px;
+            border-radius: 6px;
+            font-size: 0.9rem;
+        }
+        
+        .highlight { color: var(--primary-color); font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h2>TDR Physics Engine</h2>
+    <p class="subtitle">Interactive Mobile Simulation</p>
+
+    <div class="main-frame">
+        <div class="controls">
+            <button id="btnToggle" class="state-run" onclick="toggleSim()">RUN PULSE</button>
+            <button id="btnReset" onclick="resetSim()">RESET</button>
+            
+            <div class="slider-box">
+                <span>Speed:</span>
+                <input type="range" min="0.1" max="1.5" step="0.1" value="0.5" oninput="setSpeed(this.value)">
+                <span id="spdDisplay">0.5x</span>
+            </div>
+        </div>
+
+        <canvas id="circuitCanvas" width="800" height="220"></canvas>
+        <canvas id="graphCanvas" width="800" height="200"></canvas>
+
+        <div class="status-bar">
+            <span>Time: <span id="tVal" class="highlight">0.00 ns</span></span>
+            <span>Vs(t): <span id="vVal" class="highlight">0.00 V</span></span>
+        </div>
+    </div>
+
+    <script>
+        // --- PHYSICS CONFIG ---
+        const Z1 = 100, Z2 = 50;
+        const RL = 950/13; 
+        const TD1 = 1.5, TD2 = 2.25;
+
+        const G_12 = (Z2 - Z1) / (Z2 + Z1); // -1/3
+        const T_12 = 1 + G_12;              //  2/3
+        const G_L  = (RL - Z2) / (RL + Z2); //  3/16
+        const G_21 = (Z1 - Z2) / (Z1 + Z2); // +1/3
+        const T_21 = 1 + G_21;              //  4/3
+
+        const PX_NS = 100; 
+        const X_START = 100;
+        const L1_PX = TD1 * PX_NS;
+        const L2_PX = TD2 * PX_NS;
+        const X_JUNC = X_START + L1_PX;
+        const X_LOAD = X_JUNC + L2_PX;
+        const Y_C = 100;
+
+        let t = 0;
+        let running = false;
+        let finished = false;
+        let speed = 0.5;
+        let waves = [];
+        let graphData = [];
+        let animID;
+        
+        const ctxC = document.getElementById('circuitCanvas').getContext('2d');
+        const ctxG = document.getElementById('graphCanvas').getContext('2d');
+        const btnToggle = document.getElementById('btnToggle');
+
+        class Wave {
+            constructor(label, line, dir, amp, t0, x0) {
+                this.label = label; this.line = line; this.dir = dir; 
+                this.amp = amp; this.t0 = t0; this.x0 = x0;
+                this.done = false; this.active = true;
+            }
+            pos(time) {
+                if (time < this.t0) return this.x0;
+                return this.x0 + (time - this.t0) * PX_NS * this.dir;
+            }
+        }
+
+        function setSpeed(v) {
+            speed = parseFloat(v);
+            document.getElementById('spdDisplay').innerText = speed.toFixed(1) + "x";
+        }
+
+        function init() {
+            waves = [];
+            graphData = [];
+            t = 0;
+            drawFrame();
+        }
+
+        // --- CONTROL LOGIC ---
+        function toggleSim() {
+            if (finished) return;
+
+            if (t === 0 && !running) {
+                startSim(); // Start fresh
+            } else if (running) {
+                pauseSim(); // Pause
+            } else {
+                resumeSim(); // Resume
+            }
+        }
+
+        function startSim() {
+            running = true;
+            finished = false;
+            updateButtonState("pause");
+            // Launch Initial Wave
+            waves.push(new Wave("V1⁺", 1, 1, 1.5, 0, X_START));
+            loop();
+        }
+
+        function pauseSim() {
+            running = false;
+            updateButtonState("resume");
+            cancelAnimationFrame(animID);
+        }
+
+        function resumeSim() {
+            running = true;
+            updateButtonState("pause");
+            loop();
+        }
+
+        function updateButtonState(state) {
+            btnToggle.classList.remove('state-run', 'state-pause', 'state-resume');
+            
+            if (state === "run") {
+                btnToggle.innerText = "RUN PULSE";
+                btnToggle.classList.add('state-run');
+            } else if (state === "pause") {
+                btnToggle.innerText = "PAUSE";
+                btnToggle.classList.add('state-pause');
+            } else if (state === "resume") {
+                btnToggle.innerText = "RESUME";
+                btnToggle.classList.add('state-resume');
+            } else if (state === "done") {
+                btnToggle.innerText = "DONE";
+                btnToggle.disabled = true;
+            }
+        }
+
+        function resetSim() {
+            running = false;
+            finished = false;
+            cancelAnimationFrame(animID);
+            btnToggle.disabled = false;
+            updateButtonState("run");
+            init();
+        }
+
+        function loop() {
+            if(!running) return;
+            
+            t += 0.03 * speed;
+            updatePhysics();
+            
+            let vs = measureVoltage(X_START + 0.1, 1);
+            graphData.push({t: t, v: vs});
+
+            drawFrame();
+            
+            document.getElementById('tVal').innerText = t.toFixed(2) + " ns";
+            document.getElementById('vVal').innerText = vs.toFixed(3) + " V";
+
+            if (t < 12.5) {
+                animID = requestAnimationFrame(loop);
+            } else {
+                running = false;
+                finished = true;
+                updateButtonState("done");
+            }
+        }
+
+        function updatePhysics() {
+            waves.forEach(w => {
+                if(w.done || !w.active) return;
+                const x = w.pos(t);
+
+                // Junction L1->L2
+                if (w.line === 1 && w.dir === 1 && x >= X_JUNC) {
+                    w.done = true;
+                    waves.push(new Wave("V1⁻", 1, -1, w.amp * G_12, t, X_JUNC));
+                    waves.push(new Wave("V2⁺", 2, 1, w.amp * T_12, t, X_JUNC));
+                }
+                // Source
+                if (w.line === 1 && w.dir === -1 && x <= X_START) {
+                    w.done = true; w.active = false; 
+                }
+                // Load
+                if (w.line === 2 && w.dir === 1 && x >= X_LOAD) {
+                    w.done = true;
+                    waves.push(new Wave("V2⁻", 2, -1, w.amp * G_L, t, X_LOAD));
+                }
+                // Junction L2->L1
+                if (w.line === 2 && w.dir === -1 && x <= X_JUNC) {
+                    w.done = true;
+                    waves.push(new Wave("V1⁻⁻", 1, -1, w.amp * T_21, t, X_JUNC));
+                    waves.push(new Wave("V2rb", 2, 1, w.amp * G_21, t, X_JUNC));
+                }
+            });
+        }
+
+        function measureVoltage(targetX, targetLine) {
+            let v = 0;
+            waves.forEach(w => {
+                if (w.line !== targetLine) return;
+                const x = w.pos(t);
+                if (w.dir === 1 && targetX <= x) v += w.amp;
+                if (w.dir === -1 && targetX >= x) v += w.amp;
+            });
+            return v;
+        }
+
+        // --- DRAWING ---
+        function drawFrame() {
+            ctxC.clearRect(0,0,800,220);
+            
+            // Glow
+            for(let i=X_START; i<X_JUNC; i+=4) {
+                ctxC.fillStyle = getVoltColor(measureVoltage(i, 1));
+                ctxC.fillRect(i, Y_C-4, 5, 8);
+            }
+            for(let i=X_JUNC; i<X_LOAD; i+=4) {
+                ctxC.fillStyle = getVoltColor(measureVoltage(i, 2));
+                ctxC.fillRect(i, Y_C-4, 5, 8);
+            }
+
+            // Schematic Lines
+            ctxC.strokeStyle = "#aaa"; ctxC.lineWidth = 2; ctxC.lineJoin = "round";
+            ctxC.beginPath(); ctxC.moveTo(X_START, Y_C-4); ctxC.lineTo(X_LOAD, Y_C-4);
+            ctxC.moveTo(X_START, Y_C+4); ctxC.lineTo(X_LOAD, Y_C+4); ctxC.stroke();
+            
+            ctxC.fillStyle = "#fff";
+            [X_START, X_JUNC, X_LOAD].forEach(x => { ctxC.beginPath(); ctxC.arc(x, Y_C, 3, 0, 7); ctxC.fill(); });
+
+            drawSource(50, Y_C+30);
+            ctxC.beginPath(); ctxC.moveTo(50, Y_C+15); ctxC.lineTo(50, Y_C); ctxC.lineTo(X_START, Y_C); ctxC.stroke();
+            drawResistor(50, Y_C, X_START, Y_C); 
+            drawGnd(50, Y_C+45);
+            
+            ctxC.beginPath(); ctxC.moveTo(X_LOAD, Y_C); ctxC.lineTo(X_LOAD+30, Y_C); ctxC.lineTo(X_LOAD+30, Y_C+40); ctxC.stroke();
+            drawResistorVert(X_LOAD+30, Y_C, Y_C+40);
+            drawGnd(X_LOAD+30, Y_C+40);
+
+            // Labels
+            ctxC.fillStyle = "#ccc"; ctxC.font = "16px Consolas";
+            ctxC.fillText("100Ω", 60, Y_C-15); ctxC.fillText("RL", X_LOAD, Y_C-20);
+
+            // Waves (Drawing logic fixed)
+            waves.forEach(w => {
+                if(!w.active) return;
+                let x = w.pos(t);
+                if(x<X_START || x>X_LOAD) return;
+                
+                ctxC.strokeStyle = "#4fc3f7"; ctxC.fillStyle = "#4fc3f7"; ctxC.lineWidth = 3;
+                
+                // Vertical bar
+                ctxC.beginPath(); ctxC.moveTo(x, Y_C-20); ctxC.lineTo(x, Y_C+20); ctxC.stroke();
+                
+                // Arrowhead
+                ctxC.beginPath();
+                if(w.dir === 1) {
+                    ctxC.moveTo(x, Y_C); ctxC.lineTo(x-8, Y_C-6); ctxC.lineTo(x-8, Y_C+6);
+                } else {
+                    ctxC.moveTo(x, Y_C); ctxC.lineTo(x+8, Y_C-6); ctxC.lineTo(x+8, Y_C+6);
+                }
+                ctxC.fill();
+                
+                ctxC.fillStyle = "#fff"; ctxC.font = "bold 18px Consolas";
+                ctxC.fillText(w.label, x-15, Y_C-25);
+            });
+
+            drawGraph();
+        }
+
+        function drawGraph() {
+            ctxG.clearRect(0,0,800,200);
+            ctxG.strokeStyle = "#333"; ctxG.lineWidth = 1; ctxG.beginPath();
+            ctxG.font = "14px Consolas";
+            
+            for(let v=0; v<=2.0; v+=0.5) {
+                let y = 180 - (v * 70);
+                ctxG.moveTo(50, y); ctxG.lineTo(780, y);
+                ctxG.fillStyle = "#888"; ctxG.fillText(v+"V", 5, y+5);
+            }
+            for(let tm=0; tm<=12; tm+=1) {
+                let x = 50 + tm * 55;
+                ctxG.moveTo(x, 20); ctxG.lineTo(x, 180);
+                ctxG.fillStyle = "#888"; ctxG.fillText(tm, x-5, 195);
+            }
+            ctxG.stroke();
+
+            if(graphData.length > 1) {
+                ctxG.strokeStyle = "#64b5f6"; ctxG.lineWidth = 3; ctxG.beginPath();
+                ctxG.moveTo(50 + graphData[0].t * 55, 180 - graphData[0].v * 70);
+                for(let i=1; i<graphData.length; i++) ctxG.lineTo(50 + graphData[i].t * 55, 180 - graphData[i].v * 70);
+                ctxG.stroke();
+            }
+        }
+
+        function getVoltColor(v) {
+            if(v < 0.05) return "#333";
+            let intensity = Math.min(1, v/1.6);
+            return `rgba(33, 150, 243, ${0.3 + intensity * 0.7})`;
+        }
+        function drawSource(x, y) {
+            ctxC.strokeStyle="#aaa"; ctxC.beginPath(); ctxC.arc(x, y, 14, 0, 6.28); ctxC.stroke();
+            ctxC.beginPath(); ctxC.moveTo(x-6,y+6); ctxC.lineTo(x-6,y-2); ctxC.lineTo(x+6,y-2); ctxC.lineTo(x+6,y-6); ctxC.stroke();
+        }
+        function drawGnd(x, y) {
+            ctxC.strokeStyle="#aaa"; ctxC.beginPath(); ctxC.moveTo(x-8,y); ctxC.lineTo(x+8,y);
+            ctxC.moveTo(x-5,y+3); ctxC.lineTo(x+5,y+3); ctxC.moveTo(x-2,y+6); ctxC.lineTo(x+2,y+6); ctxC.stroke();
+        }
+        function drawResistor(x, y, x2, y2) {
+            ctxC.strokeStyle="#aaa"; ctxC.beginPath(); ctxC.moveTo(x+10, y);
+            ctxC.lineTo(x+15, y-5); ctxC.lineTo(x+25, y+5); ctxC.lineTo(x+35, y-5); ctxC.lineTo(x+45, y+5); ctxC.lineTo(x+50, y); ctxC.stroke();
+        }
+        function drawResistorVert(x, y1, y2) {
+             ctxC.strokeStyle="#aaa"; ctxC.beginPath(); ctxC.moveTo(x, y1+5);
+             ctxC.lineTo(x-5, y1+10); ctxC.lineTo(x+5, y1+20); ctxC.lineTo(x-5, y1+30); ctxC.lineTo(x, y1+35); ctxC.stroke();
+        }
+
+        init();
+    </script>
+</body>
+</html>
